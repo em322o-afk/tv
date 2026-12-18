@@ -106,31 +106,38 @@ function nm(i){var c=cards&&cards[i];return c&&c.found&&c.title?c.title:S.items[
 function st(t,bad){$('state').textContent=t;$('state').className='mute'+(bad?' bad':'')}
 /* ---- Gemini ---- */
 var API='https://generativelanguage.googleapis.com/v1beta/';
-async function pickModel(key){
-  var u=gs('mdl');if(u)return u.indexOf('models/')===0?u:'models/'+u;
-  var c=gs('mdlauto');if(c)return c;
+async function listModels(key){
+  var u=gs('mdl');if(u)return [u.indexOf('models/')===0?u:'models/'+u];
   var r=await fetch(API+'models?pageSize=200',{headers:{'x-goog-api-key':key}}),j=await r.json();
   if(!r.ok)throw new Error((j.error&&j.error.message)||('Ошибка '+r.status));
-  var ok=(j.models||[]).filter(function(m){return (m.supportedGenerationMethods||[]).indexOf('generateContent')>-1&&/flash/.test(m.name)&&!/lite|image|tts|live|audio|embed|exp|thinking|robot|computer/.test(m.name)});
+  var ok=(j.models||[]).filter(function(m){return (m.supportedGenerationMethods||[]).indexOf('generateContent')>-1&&/flash/.test(m.name)&&!/image|tts|live|audio|embed|exp|thinking|robot|computer/.test(m.name)});
   function ver(n){var m=n.match(/(\d+(?:\.\d+)?)/);return m?parseFloat(m[1]):0}
   ok.sort(function(a,b){var d=ver(b.name)-ver(a.name);return d||(/preview/.test(a.name)?1:0)-(/preview/.test(b.name)?1:0)});
   if(!ok.length)throw new Error('Не нашлась подходящая модель Gemini. Впишите её название в настройках.');
-  ss('mdlauto',ok[0].name);return ok[0].name;
+  return ok.map(function(m){return m.name});
 }
-async function gem(prompt,o){
-  var key=gs('gkey');if(!key)throw new Error('Нет ключа Gemini. Добавьте его в настройках (⚙).');
-  var model=await pickModel(key),body={contents:[{role:'user',parts:[{text:prompt}]}]};
+async function call(model,prompt,o){
+  var key=gs('gkey'),body={contents:[{role:'user',parts:[{text:prompt}]}]};
   if(o.search)body.tools=[{google_search:{}}];
   if(o.json)body.generationConfig={responseMimeType:'application/json'};
-  var r,j;for(var n=0;n<2;n++){r=await fetch(API+model+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});j=await r.json();if(r.status!==429||n)break;st('Лимит Gemini, жду 20 секунд…',1);await new Promise(function(z){setTimeout(z,20000)})}
-  if(!r.ok){if(r.status===429)throw new Error('Лимит Gemini: '+((j.error&&j.error.message)||'').slice(0,220));if(r.status===404)ss('mdlauto','');throw new Error((j.error&&j.error.message)||('Ошибка '+r.status))}
+  var r=await fetch(API+model+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)}),j=await r.json();
+  if(!r.ok){var e=new Error((j.error&&j.error.message)||('Ошибка '+r.status));e.skip=[400,404,429,500,503].indexOf(r.status)>-1;throw e}
   var c=j.candidates&&j.candidates[0],t=((c&&c.content&&c.content.parts)||[]).map(function(p){return p.text||''}).join(''),src=[];
   ((c&&c.groundingMetadata&&c.groundingMetadata.groundingChunks)||[]).forEach(function(h){if(h.web&&/^https:\/\//.test(h.web.uri||''))src.push({u:h.web.uri,t:h.web.title||'источник'})});
   return {text:t,src:src};
 }
+async function gem(prompt,o){var key=gs('gkey');if(!key)throw new Error('Нет ключа Gemini. Добавьте его в настройках (⚙).');var ms=await listModels(key);return call(ms[0],prompt,o)}
 function jp(t){var m=String(t).match(/\{[\s\S]*\}/);if(!m)throw new Error('Ответ не распознан. Нажмите ещё раз.');return JSON.parse(m[0])}
-function P1(t){return 'Ты помощник консультанта магазина электроники в Беларуси. Найди с помощью поиска технические характеристики товара по запросу: «'+t+'». Запрос может быть названием модели или ссылкой на страницу магазина 5element.by. Сначала официальный сайт производителя, затем надёжные базы и обзоры. Правила: не придумывай значения; неизвестный параметр — value: null; не путай похожие модели, региональные версии и диагонали; если точную модель определить нельзя — found:false и объясни в note. Верни ТОЛЬКО JSON без пояснений: {"found":true,"title":"производитель и точная модель","category":"телевизор или смартфон или другое","note":"","specs":[{"name":"","value":""}]}. Для телевизора: диагональ, разрешение, тип матрицы, подсветка, локальное затемнение, частота обновления, яркость, HDR, Dolby Vision, HDMI, VRR, ОС, процессор, звук. Для телефона: экран, процессор, оперативная память, накопитель, батарея, зарядка, камеры, защита от воды, ОС. Для другой техники — 8–12 главных параметров. Весь текст по-русски.'}
-function P3(){return 'Ты опытный продавец-консультант магазина электроники. Покупатель выбирает для: «'+scen+'». Ниже данные о товарах (JSON). Реши, какой товар лучше подходит именно для этой цели. Правила: используй только эти данные, ничего не придумывай; говори простыми словами, как продавец объясняет покупателю в зале: без сложных терминов (если термин нужен — объясни в двух словах). Нужна конкретика: называй, ЧТО именно лучше (экран, процессор, память, батарея, камера, звук и т.д.) и почему это заметно в жизни; одно-два простых числа допустимы, если они понятны (например «в 2 раза больше памяти»), но без списков характеристик. Дай 4–5 причин в пользу победителя, каждая — одна фраза «у X лучше …, потому что …», самая важная для цели первой. Затем 1–2 пункта в поле minus: в чём победитель проигрывает. Если данных не хватает, чтобы выбрать, поставь winner -1 и в reasons коротко скажи, чего не хватает. Верни ТОЛЬКО JSON: {"winner":0,"reasons":["..."],"minus":["..."]}. winner — номер товара с нуля. Данные: '+JSON.stringify(cards.map(function(c){return {found:c.found,title:c.title,category:c.category,note:c.note,specs:c.specs}}))}
+function PALL(web){return 'Ты опытный продавец-консультант магазина электроники в Беларуси. Покупатель выбирает товар для: «'+scen+'». Сравни товары: '+S.items.map(function(t,i){return (i+1)+') «'+t+'»'}).join('; ')+' (каждый — название модели или ссылка на страницу магазина). '+(web?'Найди характеристики с помощью поиска: сначала официальный сайт производителя. ':'Поиск недоступен: опирайся на свои знания, а если не уверен в значении — ставь null. ')+'Правила: не придумывай значения (неизвестное — null); не путай похожие модели, региональные версии и диагонали; если модель определить нельзя — found:false и объясни в note. Объясняй простыми словами, как продавец покупателю в зале, без сложных терминов; конкретика: что именно лучше (экран, процессор, память, батарея, камера, звук и т.д.) и почему это заметно в жизни; допустимо 1–2 простых числа, без списков характеристик. 4–5 причин в пользу победителя, каждая — одна фраза «у X лучше …, потому что …», важнейшая для цели первой; 1–2 пункта minus — в чём победитель проигрывает. Если данных не хватает для выбора, winner -1 и в reasons скажи, чего не хватает. Верни ТОЛЬКО JSON: {"items":[{"title":"производитель и точная модель","category":"","found":true,"note":"","specs":[{"name":"","value":""}]}],"winner":0,"reasons":["..."],"minus":["..."]}. items — по порядку товаров, specs — 8–14 главных параметров. winner — номер товара с нуля. Весь текст по-русски.'}
+async function solve(){
+  var key=gs('gkey');if(!key)throw new Error('Нет ключа Gemini. Добавьте его в настройках (⚙).');
+  var ms=await listModels(key),last=null;
+  for(var w=1;w>=0;w--)for(var i=0;i<Math.min(ms.length,3);i++){
+    try{var a=await call(ms[i],PALL(w),{search:!!w,json:!w});var v=jp(a.text);v.src=a.src;v.noSearch=!w;return v}
+    catch(e){last=e;if(!e.skip&&!/распознан/.test(e.message))throw e}
+  }
+  throw new Error('Лимит или ошибка Gemini: '+((last&&last.message)||'').slice(0,200));
+}
 /* ---- screens ---- */
 function renderSlots(){
   var h=$('slots');h.textContent='';
@@ -161,23 +168,16 @@ function drawTable(){
   var w=el('div','tw'),tb=el('table'),hr=el('tr');hr.appendChild(el('th',null,''));cards.forEach(function(c,i){hr.appendChild(el('th',null,nm(i)))});tb.appendChild(hr);
   names.forEach(function(k){var tr=el('tr');tr.appendChild(el('td',null,disp[k]));cards.forEach(function(c){var s=(c.specs||[]).filter(function(x){return String(x.name).toLowerCase()===k})[0],td=el('td');if(s&&s.value!=null&&s.value!==''){td.textContent=s.value}else{td.textContent='не найдено';td.className='nf'}tr.appendChild(td)});tb.appendChild(tr)});
   w.appendChild(tb);T.appendChild(w);
-  cards.forEach(function(c,i){if(c.src&&c.src.length){T.appendChild(el('h3',null,'Источники поиска: '+nm(i)));var u=el('ul');c.src.slice(0,5).forEach(function(x){var li=el('li'),a=el('a',null,x.t);a.href=x.u;a.target='_blank';a.rel='noopener noreferrer';li.appendChild(a);u.appendChild(li)});T.appendChild(u)}});
+  cards.forEach(function(c,i){if(c.src&&c.src.length){T.appendChild(el('h3',null,'Источники поиска'));var u=el('ul');c.src.slice(0,5).forEach(function(x){var li=el('li'),a=el('a',null,x.t);a.href=x.u;a.target='_blank';a.rel='noopener noreferrer';li.appendChild(a);u.appendChild(li)});T.appendChild(u)}});
 }
 function drawShort(v){
   var s=$('short');s.textContent='';var ok=typeof v.winner==='number'&&v.winner>=0&&v.winner<cards.length,b=el('div','ai');
   b.appendChild(el('div','win',ok?'Лучше: '+nm(v.winner):'Не получается выбрать'));
   var u=el('ul');(v.reasons||[]).slice(0,5).forEach(function(x){u.appendChild(el('li',null,x))});b.appendChild(u);
   if(v.minus&&v.minus.length){b.appendChild(el('p','mute','Но уступает:'));var m=el('ul');v.minus.slice(0,2).forEach(function(x){m.appendChild(el('li',null,x))});b.appendChild(m)}
-  s.appendChild(b);$('more').classList.remove('hide');
+  if(noWeb)b.appendChild(el('p','bad','Поиск в интернете был недоступен: ответ по знаниям Gemini, цифры стоит перепроверить.'));s.appendChild(b);$('more').classList.remove('hide');
 }
-async function load(){
-  loadErr='';cards=null;
-  try{var r=[];for(var i=0;i<S.items.length;i++){var a=await gem(P1(S.items[i]),{search:true}),c=jp(a.text);c.src=a.src;r.push(c)}
-    cards=r.map(function(c){return (c&&typeof c==='object')?c:{found:false,note:'ответ не распознан'}});
-    setSC(cards.some(function(c){return /телевиз/i.test(c.category||'')}));
-  }catch(e){loadErr=(e&&e.message)||'ошибка поиска'}
-}
-function run(){cards=null;$('tbl').textContent='';clearRes();chips();$('rgo').disabled=false;$('spin').classList.add('hide');pre=load()}
+function run(){cards=null;$('tbl').textContent='';clearRes();chips();$('rgo').disabled=false;$('spin').classList.add('hide')}
 /* ---- events ---- */
 function add(){var v=$('inp').value.trim();$('err').textContent='';if(!v)return;if(S.items.indexOf(v)>-1){$('err').textContent='Этот товар уже добавлен.';return}if(S.items.length>=MAX){$('err').textContent='Можно сравнить не больше трёх товаров.';return}S.items.push(v);$('inp').value='';renderSlots()}
 $('add').onclick=add;$('inp').onkeydown=function(e){if(e.key==='Enter')add()};
@@ -191,8 +191,8 @@ $('test').onclick=async function(){ss('gkey',$('key').value.trim());ss('mdl',$('
 $('go').onclick=function(){var key=S.items.join('|');S.hist=S.hist.filter(function(g){return g.join('|')!==key});S.hist.unshift(S.items.slice());S.hist=S.hist.slice(0,10);sv('hist',S.hist);var tv=S.items.some(function(t){return /телев|\btv\b|oled|qled|(?:^|\D)(?:32|43|50|55|65|75|85)(?!\d)/i.test(t)});SC=tv?GEN:TV;setSC(tv);renderRes();show('res');run()};
 $('rgo').onclick=async function(){
   if(rb)return;rb=true;$('rgo').disabled=true;$('spin').classList.remove('hide');clearRes();
-  try{await pre;if(!cards)throw new Error(loadErr||'нет данных');var a=await gem(P3(),{json:true});drawShort(jp(a.text))}
-  catch(e){st('Не получилось: '+((e&&e.message)||'ошибка')+' Нажмите ещё раз.',1);if(!cards)pre=load()}
+  try{var v=await solve();cards=v.items||[];if(cards[0])cards[0].src=v.src;noWeb=v.noSearch;drawShort(v)}
+  catch(e){st('Не получилось: '+((e&&e.message)||'ошибка')+' Нажмите ещё раз.',1)}
   $('spin').classList.add('hide');$('rgo').disabled=false;rb=false;
 };
 $('more').onclick=function(){var d=$('det');if(!d.classList.contains('hide')){d.classList.add('hide');return}d.classList.remove('hide');drawTable()};
